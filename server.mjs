@@ -5,16 +5,59 @@ import { classify } from "./mock-ai.mjs";
 const html = await readFile(new URL("./index.html", import.meta.url));
 
 function json(response, status, body) {
-  response.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
+  response.writeHead(status, {
+    "Content-Type": "application/json; charset=utf-8",
+  });
   response.end(JSON.stringify(body));
+}
+
+function getText(request) {
+  try {
+    const { text } = JSON.parse(request);
+    return text.trim();
+  } catch (error) {
+    console.error("Failed to parse request body:", error);
+    return null;
+  }
+}
+
+function validateClassificationResult(result) {
+  if (
+    result.topic !== "delivery" &&
+    result.topic !== "pricing" &&
+    result.topic !== "other"
+  ) {
+    throw new Error("Invalid topic");
+  }
+  if (typeof result.draft !== "string" || result.draft.trim() === "") {
+    throw new Error("Invalid draft");
+  }
 }
 
 async function handleTriage(request, response) {
   const chunks = [];
   for await (const chunk of request) chunks.push(chunk);
-  const { text } = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-  const result = JSON.parse(await classify(text));
-  return json(response, 200, { status: "ready", ...result });
+  const text = getText(Buffer.concat(chunks).toString("utf8"));
+  if (!text) {
+    return json(response, 400, { status: "invalid_input" });
+  }
+
+  try {
+    const signal = AbortSignal.timeout(300);
+    const result = JSON.parse(await classify(text, { signal }));
+    validateClassificationResult(result);
+    return json(response, 200, {
+      status: "ready",
+      topic: result.topic,
+      draft: result.draft,
+    });
+  } catch {
+    return json(response, 200, {
+      status: "manual_review",
+      topic: null,
+      draft: null,
+    });
+  }
 }
 
 createServer(async (request, response) => {
